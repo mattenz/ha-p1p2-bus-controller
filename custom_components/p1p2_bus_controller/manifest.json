@@ -1,0 +1,14 @@
+{
+  "domain": "p1p2_bus_controller",
+  "name": "P1/P2 Bus Controller",
+  "codeowners": ["@mattenz"],
+  "config_flow": true,
+  "dependencies": ["mqtt"],
+  "documentation": "https://github.com/mattenz/ha-p1p2-bus-controller",
+  "integration_type": "device",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/mattenz/ha-p1p2-bus-controller/issues",
+  "mqtt": ["P1P2/S/#"],
+  "requirements": [],
+  "version": "0.1.0"
+}

@@ -1,0 +1,121 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "P1P2 bridge",
+        "description": "MQTT topics of the bridge: <prefix>/S/<device>/<bridge>. The MQTT integration must be set up first.",
+        "data": {"prefix": "MQTT prefix", "device_name": "Device name", "bridge_name": "Bridge name"}
+      },
+      "confirm": {
+        "title": "P1P2 bridge found",
+        "description": "Add bridge {device} {bridge}? Main-controller settings appear once its ATmega runs the main-controller firmware; everything else works with the stock firmware."
+      }
+    },
+    "abort": {
+      "already_configured": "This bridge is already set up.",
+      "not_supported": "Not a P1P2MQTT status topic."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "P1P2 bridge",
+        "menu_options": {
+          "learn_intro": "Learn to be main (optional)",
+          "learn_status": "Learning: progress / stop",
+          "analyse": "Analyse what has been learned",
+          "upload": "Upload the learned profile to the bridge",
+          "switch_to_main": "Make the bridge the main controller",
+          "switch_to_aux": "Make the bridge auxiliary again"
+        }
+      },
+      "learn_intro": {
+        "title": "Learn to be main (optional)",
+        "description": "**Why would you do this?** Only the *main* controller tells the indoor unit which room temperature to regulate on. With a wall controller as main, the unit regulates on the wall controller's own sensor. With the bridge as main, Home Assistant can send its own temperature sensors (for example the average of the rooms you choose) and the unit regulates on those. If that is not something you need, you do not need this: as an auxiliary controller the bridge already monitors the system and can change mode, setpoints and fan.\n\n**What learning does.** While your wall controller is still main, Home Assistant listens to the bus and learns how the main talks to your unit: which requests, in what order, how each byte is filled. Nothing is sent to the bus while learning. You will be asked to do a few things on the wall controller (switch modes, change setpoints and fan, switch off and on) and to turn the bridge's auxiliary function off and on for a few minutes each. Plan for a day or two.\n\n**What comes after (separate steps, each with its own confirmation).** Analyse, then upload the learned profile to the bridge (needs the main-controller firmware on the bridge's ATmega), then switch roles. Switching makes the wall controller a *sub* controller and needs the system powered off and on. Today the only proven way to make the wall controller a sub is to pair it with a second controller first; a way for the bridge to do this itself will be added once it has been learned.",
+        "data": {"understood": "I understand; start learning"}
+      },
+      "learn_status": {
+        "title": "Learning progress",
+        "description": "Started {started}, {requests} requests seen.\n\n{checklist}\n\n**Still to do:**\n{todo}",
+        "data": {"action": "Action"}
+      },
+      "analyse_result": {
+        "title": "Analysis",
+        "description": "Profile: {status} ({size} bytes). {error}\n\n**Missing:**\n{missing}\n\n**Filled from documented defaults (not learnable from normal traffic):**\n{defaults}\n\n**Warnings:**\n{warnings}"
+      },
+      "upload": {
+        "title": "Upload the profile",
+        "description": "Writes the learned profile ({size} bytes) to the bridge's ATmega EEPROM in small chunks, reads it back and has the bridge check it. The bridge must be auxiliary (not main). This does not change the bridge's role.\n\n```\n{profile}\n```",
+        "data": {"confirm": "Write the profile to the bridge"}
+      },
+      "upload_result": {"title": "Upload", "description": "{result}"},
+      "switch_to_main": {
+        "title": "Make the bridge the main controller",
+        "description": "Sends BR1: the bridge starts as main at the **next power-up** (it refuses without a valid profile).\n\nThen, with the **second controller** method:\n1. Switch the system off (isolator). Remove the bridge from P1/P2.\n2. Connect a second wall controller and pair: your wall controller becomes **sub**.\n3. Switch off, remove the second controller, reconnect the bridge.\n4. Switch on. The bridge listens, finds the unit and the sub; the wall controller shows its home screen once it has the model names.\n\nAfter switching on, watch *Main state* (should reach *running*) and *Sub present*.",
+        "data": {"method": "How the wall controller becomes sub", "confirm": "Set the bridge's role to main"}
+      },
+      "switch_done": {"title": "Role set", "description": "The bridge will start as main at the next power-up. Follow the power-off / pairing steps now."},
+      "switch_to_aux": {
+        "title": "Make the bridge auxiliary again",
+        "description": "Sends BR0: at the next power-up the bridge no longer acts as main. The wall controller must become main again: power off, then either reconnect a controller that is main, or power on and set the wall controller to main when it shows U8 (not yet tested on this system).",
+        "data": {"confirm": "Set the bridge's role to auxiliary"}
+      },
+      "switch_aux_done": {"title": "Role set", "description": "The bridge will be auxiliary at the next power-up."}
+    },
+    "progress": {
+      "analysing": "Analysing the learned data. This can take a minute.",
+      "uploading": "Writing the profile to the bridge and checking it. This takes about a minute."
+    },
+    "error": {
+      "confirm_required": "Tick the box to continue.",
+      "already_main": "The bridge is running as main. Switch it to auxiliary first.",
+      "no_main_firmware": "The bridge's ATmega does not run the main-controller firmware.",
+      "no_profile": "The bridge has no valid profile. Upload one first.",
+      "no_answer": "The bridge did not answer."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "main_state": {"name": "Main state", "state": {"off": "Off (auxiliary)", "listening": "Listening", "probing": "Probing", "id_search": "ID search", "unit_booting": "Unit booting", "running": "Running", "passive": "Passive (stopped)", "unknown": "Unknown"}},
+      "role": {"name": "Role", "state": {"main": "Main", "aux": "Auxiliary"}},
+      "role_configured": {"name": "Role after power cycle", "state": {"main": "Main", "aux": "Auxiliary"}},
+      "temperature_source": {"name": "Temperature source", "state": {"ha": "Home Assistant", "intake": "Intake sensor"}},
+      "temperature_sent": {"name": "Temperature sent to unit"},
+      "intake_temperature": {"name": "Intake temperature"},
+      "ha_temperature_age": {"name": "HA temperature age"},
+      "write_budget": {"name": "Write error budget"},
+      "sub_changes": {"name": "Changes made on the sub"},
+      "settings": {"name": "Main settings"},
+      "noreply": {"name": "Unanswered requests"},
+      "noecho": {"name": "Missing echoes"},
+      "foreign": {"name": "Foreign main packets"},
+      "lost": {"name": "Unit lost"},
+      "werr": {"name": "Write errors"},
+      "anom": {"name": "Reply anomalies"},
+      "learning": {"name": "Learning", "state": {"idle": "Idle", "learning": "Learning", "analysing": "Analysing", "ready": "Profile ready", "uploading": "Uploading", "uploaded": "Uploaded", "error": "Error"}}
+    },
+    "binary_sensor": {
+      "sub_present": {"name": "Sub controller present"},
+      "profile_valid": {"name": "Profile valid"},
+      "main_firmware": {"name": "Main-controller firmware"}
+    },
+    "number": {
+      "ha_timeout": {"name": "HA temperature timeout"},
+      "fallback_offset": {"name": "Fallback offset"},
+      "listen_before_talk": {"name": "Listen before talk"}
+    },
+    "switch": {
+      "sync_packets": {"name": "Sub sync packets"},
+      "model_names_at_discovery": {"name": "Model names at sub discovery"},
+      "change_flags": {"name": "Change flags to sub"}
+    },
+    "button": {
+      "filter_reset": {"name": "Reset filter sign"},
+      "refresh": {"name": "Refresh status"},
+      "restart_atmega": {"name": "Restart ATmega"},
+      "restart_esp": {"name": "Restart ESP"},
+      "learning_analyse": {"name": "Analyse learned data"}
+    }
+  }
+}
