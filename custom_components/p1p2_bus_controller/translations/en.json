@@ -70,7 +70,7 @@
     "error": {
       "confirm_required": "Tick the box to continue.",
       "already_main": "The bridge is running as main. Switch it to auxiliary first.",
-      "no_main_firmware": "The bridge's ATmega does not run the main-controller firmware.",
+      "no_main_firmware": "No main-controller status from the bridge yet. It appears with the next BT/BS command it receives, or press Refresh status. If it never appears, the ATmega does not run the main-controller firmware.",
       "no_profile": "The bridge has no valid profile. Upload one first.",
       "no_answer": "The bridge did not answer."
     }

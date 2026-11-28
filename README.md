@@ -10,6 +10,17 @@ A Home Assistant integration for a [P1P2MQTT](https://github.com/Arnold-n/P1P2MQ
 
 It works alongside the bridge's own MQTT discovery entities; it does not replace them.
 
+## What it sends to the bridge
+
+Nothing on its own. Status comes only from what the bridge already publishes on `P1P2/S/...`: the ATmega prints
+its main-mode status line after every `B…` command it receives, so an automation that sends the room temperature
+(`BT…`) or a climate entity that sends settings (`BS…`) keeps it current. Until the first status line arrives the
+entities are unavailable; *Refresh status* asks for one.
+
+The integration sends a command only when you change a setting, press a button, or go through the profile upload
+or role-switch steps. It does not send room temperatures or unit settings itself, so it does not double up with
+an existing `BT`/`BS` automation.
+
 ## Why make the bridge the main controller?
 
 Only the **main** controller tells the indoor unit which room temperature to regulate on. With a wall controller

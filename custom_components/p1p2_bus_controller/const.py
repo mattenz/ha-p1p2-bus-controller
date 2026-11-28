@@ -10,7 +10,6 @@ DEFAULT_PREFIX = "P1P2"
 DEFAULT_DEVICE = "P1P2MQTT"
 DEFAULT_BRIDGE = "bridge0"
 
-STATUS_POLL_S = 30            # 'B' status request interval
 CMD_TIMEOUT_S = 6
 UPLOAD_CHUNK = 8              # bytes per BPW (each EEPROM byte blocks the ATmega ~3.4 ms)
 UPLOAD_PAUSE_S = 0.3

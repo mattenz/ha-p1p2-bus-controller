@@ -87,10 +87,15 @@ class FakeATmega:
         self.status()
 
 
+def get_fake(hass):
+    return hass.data["p1p2_fake_atmega"]
+
+
 @pytest.fixture
 async def atmega(hass: HomeAssistant, mqtt_mock_entry):
     mqtt_mock = await mqtt_mock_entry()
     fake = FakeATmega(hass)
+    hass.data["p1p2_fake_atmega"] = fake
 
     async def publish(*args, **kwargs):
         fake.handle(*args, **kwargs)
@@ -103,6 +108,10 @@ async def _setup(hass):
     entry = MockConfigEntry(domain=DOMAIN, data=DATA, unique_id="P1P2MQTT/bridge0")
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    # passive: nothing is sent to the bridge at set-up; status arrives with other traffic (e.g. an automation's BT)
+    hass.data.setdefault("p1p2_sent_at_setup", []).append(list(get_fake(hass).sent))
+    get_fake(hass).status()
     await hass.async_block_till_done()
     return entry
 
@@ -128,6 +137,7 @@ async def test_mqtt_discovery(hass: HomeAssistant, atmega) -> None:
 
 async def test_entities_from_status(hass: HomeAssistant, atmega) -> None:
     entry = await _setup(hass)
+    assert hass.data["p1p2_sent_at_setup"] == [[]]
     assert hass.states.get("sensor.p1p2mqtt_bridge0_role").state == "aux"
     assert float(hass.states.get("number.p1p2mqtt_bridge0_ha_temperature_timeout").state) == 30
     assert hass.states.get("binary_sensor.p1p2mqtt_bridge0_profile_valid").state == "off"

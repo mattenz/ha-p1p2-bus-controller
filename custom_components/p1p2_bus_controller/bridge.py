@@ -1,4 +1,9 @@
-"""MQTT link to one P1P2MQTT bridge: send commands, parse the ATmega's main-mode status and replies."""
+"""MQTT link to one P1P2MQTT bridge.
+
+Passive by design: status comes only from what the bridge already publishes on <prefix>/S/... . The ATmega prints
+its main-mode status line after every 'B' command, so the existing room-temperature (BT) and settings (BS)
+traffic keeps it current. This module sends to the bridge only when the user changes something (a setting, the
+filter reset, a profile upload, a role switch) or presses "Refresh status"."""
 from __future__ import annotations
 
 import asyncio
@@ -11,10 +16,8 @@ from typing import Any
 from homeassistant.components import mqtt
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.event import async_track_time_interval
-from datetime import timedelta
 
-from .const import (CMD_TIMEOUT_S, MAIN_STATES, SIGNAL_STATUS, STATUS_POLL_S, UPLOAD_CHUNK, UPLOAD_PAUSE_S)
+from .const import CMD_TIMEOUT_S, MAIN_STATES, SIGNAL_STATUS, UPLOAD_CHUNK, UPLOAD_PAUSE_S
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -76,7 +79,7 @@ class Bridge:
         self.entry_id = entry_id
         self.topics = topics
         self.status: dict[str, Any] = {}
-        self.main_firmware: bool | None = None      # None = not known yet
+        self.main_firmware: bool | None = None      # True once a main-mode status line has been seen
         self.last_messages: list[str] = []
         self.profile_status: str | None = None
         self._waiters: list[_Waiter] = []
@@ -84,13 +87,10 @@ class Bridge:
         self._raw_listeners: list[Callable[[str], None]] = []
         self._raw_unsub: Callable[[], None] | None = None
         self._cmd_lock = asyncio.Lock()
-        self._status_misses = 0
 
     # ------------------------------------------------------------------------------------------
     async def async_start(self) -> None:
         self._unsubs.append(await mqtt.async_subscribe(self.hass, self.topics.status, self._on_status, qos=0))
-        self._unsubs.append(async_track_time_interval(self.hass, self._poll, timedelta(seconds=STATUS_POLL_S)))
-        await self.async_send("B")
 
     async def async_stop(self) -> None:
         for u in self._unsubs:
@@ -99,14 +99,6 @@ class Bridge:
         if self._raw_unsub:
             self._raw_unsub()
             self._raw_unsub = None
-
-    async def _poll(self, _now=None) -> None:
-        self._status_misses += 1
-        if self._status_misses > 3 and self.main_firmware is not False:
-            # no "Main: role=" line for 4 requests: stock ATmega firmware (or bridge offline)
-            self.main_firmware = False
-            async_dispatcher_send(self.hass, SIGNAL_STATUS.format(self.entry_id))
-        await self.async_send("B")
 
     # ------------------------------------------------------------------------------------------
     @callback
@@ -122,7 +114,6 @@ class Bridge:
         if st is not None:
             self.status = st
             self.main_firmware = True
-            self._status_misses = 0
             async_dispatcher_send(self.hass, SIGNAL_STATUS.format(self.entry_id))
             return
         text = line[line.find("Main:"):]
