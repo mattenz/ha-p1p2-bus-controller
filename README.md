@@ -12,14 +12,42 @@ It works alongside the bridge's own MQTT discovery entities; it does not replace
 
 ## What it sends to the bridge
 
-Nothing on its own. Status comes only from what the bridge already publishes on `P1P2/S/...`: the ATmega prints
-its main-mode status line after every `B…` command it receives, so an automation that sends the room temperature
-(`BT…`) or a climate entity that sends settings (`BS…`) keeps it current. Until the first status line arrives the
-entities are unavailable; *Refresh status* asks for one.
+Status comes from what the bridge already publishes: the main-mode status line on `P1P2/S/...` (printed after
+every `B…` command) and the raw bus packets on `P1P2/R/...` (the bridge's raw output, on by default). Until the
+first status line arrives the main-mode entities are unavailable; *Refresh status* asks for one.
 
-The integration sends a command only when you change a setting, press a button, or go through the profile upload
-or role-switch steps. It does not send room temperatures or unit settings itself, so it does not double up with
-an existing `BT`/`BS` automation.
+The integration sends a command only when you use the climate entity, change a setting, press a button, go
+through the profile upload or role-switch steps, or choose a room temperature sensor (see below).
+
+## Climate entity
+
+One climate entity for the indoor unit: off / heat / cool / dry / fan only, setpoint 16–32 °C, fan auto / low /
+medium / high. It works in both bridge roles and picks the method from the role the bridge reports:
+
+- **Bridge is main:** settings are sent with `BS` and confirmed by the bridge's status line.
+- **Bridge is auxiliary:** the stock P1P2MQTT auxiliary writes (`F38…`), the same as the bridge's own climate
+  entities use; the wall controller (main) takes them over. This needs the bridge's auxiliary function on (`L1`).
+
+Its state is read from the bus, so it also shows changes made on the wall controller. The current temperature is
+the one the unit regulates on (what the main controller sends it). *hvac_action* shows heating / cooling / drying
+while the unit is asked to run (thermo-on), idle otherwise. The **Active** binary sensor shows the same, with the
+compressor state and the raw unit status code as attributes.
+
+Unit status bits used (`400010` byte 14, checked against the compressor speed in recordings): `0x20` thermo-on,
+`0x02` compressor running, `0x80` indoor fan stopped. Defrost has not been recorded yet, so there is no defrost
+sensor.
+
+**Room temperature sensor** (dropdown on the device page, lists every °C temperature sensor by name; *None* = not
+sent): while the bridge is main, the integration sends this sensor to the bridge (`BT…`) on every change (at most every 7 s) and every 5 minutes; unavailable or
+outside 5–35 °C sends `BTX`. Nothing is sent while the bridge is auxiliary. Turn off any automation that already
+sends `BT`.
+
+**Cooling stop margin** and **Heating stop margin** (0.2–0.5 °C, default 0.5): how far past the setpoint cooling or
+heating stops. The unit itself stops 0.5 °C below (cooling) or above (heating), measured on FDYAN125AV1, and has no
+setting for less. With a smaller margin, the integration sends a room that is past the setpoint as up to 0.3 °C colder
+(cooling) or warmer (heating) than it is, so the unit stops sooner. Each applies only in its own mode, and cooling and
+heating start at the same points as before. The climate entity keeps showing the real temperature; *Temperature sent to
+unit* shows the adjusted one. They need the bridge as main and a room temperature sensor.
 
 ## Why make the bridge the main controller?
 
@@ -41,24 +69,51 @@ from their `P1P2/S/<device>/<bridge>` topic, or add one under *Settings → Devi
 
 | Entity | What |
 |---|---|
-| Main state, Role, Role after power cycle | status of the main-controller mode |
-| Temperature sent to unit, Temperature source, HA temperature age, Intake temperature | what the unit regulates on |
-| HA temperature timeout (`BO`), Fallback offset (`BF`), Listen before talk (`BL`) | settings, read back from the bridge |
-| Sub sync packets / Model names at sub discovery / Change flags to sub (`BG` bits) | how the bridge keeps a sub wall controller in step |
-| Sub controller present, Profile valid, Main-controller firmware | |
-| Reset filter sign (`BX`), Refresh status, Restart ATmega, Restart ESP | |
-| Learning, Analyse learned data | learning progress (checklist in the attributes) |
+| Climate (named after the device) | see above |
+| Active | on while the unit is heating, cooling or drying |
+| Room temperature sensor (configuration) | the HA sensor sent to the bridge as the room temperature, or None |
+| Cooling stop margin, Heating stop margin | how far past the setpoint cooling or heating stops, see above |
+| Intake temperature | the unit's own intake sensor |
+| Temperature source, Sub controller present (diagnostic) | what the unit regulates on; whether the wall controller is connected as sub |
+| Role mode (diagnostic) | Main, or Sub when the bridge is not the main controller |
+| HA temperature age, Bus error allowance (diagnostic) | seconds since the last temperature from HA; garbled or lost messages left before the bridge stops acting as main (10 = none lately) |
+| Main state, Role after power cycle, Temperature sent to unit, Changes made on the sub (diagnostic, disabled by default) | status of the main-controller mode |
 | Error counters (diagnostic, disabled by default) | unanswered requests, missing echoes, foreign main packets, … |
+| HA temperature timeout (`BO`) | without a temperature from HA for this long, the bridge uses the intake sensor |
+| Intake temp fallback offset (`BF`) | added to the intake temperature while it is used that way |
+| Startup role conflict timeout (`BL`) | how long the bridge listens for another main at start-up before acting as main |
+| Reset filter sign (`BX`), Refresh status, Restart ATmega, Restart ESP | |
+
+A sub wall controller is always kept in step: when it connects it gets the current settings and the unit's model
+names, and changes made in Home Assistant are flagged so it shows them (the bridge's `BG` setting, left at its
+default of all on; the integration has no switches for it).
 
 Role changes, profile upload and learning are only in the integration's **Configure** menu, each behind its own
 confirmation.
+
+## Find sensors
+Heat pump models put their readings in different places on the bus. *Configure → Find sensors* listens for a few days
+(it sends nothing), works out where yours are, and suggests sensors with the evidence for each. You tick the ones to add.
+
+| Sensor | How it is recognised |
+|---|---|
+| Compressor frequency | 0 when idle, varies while running, often also sent as a coarse step |
+| Outdoor temperature | follows an outdoor temperature sensor you choose |
+| Outdoor / indoor coil temperature | one warms and the other cools after a start; they swap between heating and cooling |
+| Discharge temperature | warms in both modes and is the hottest |
+| Energy used | only counts up, faster while running; its unit comes from a power sensor you choose |
+| Hours since power-up | goes up by one every hour |
+| Filter needs cleaning | clears when you reset the filter sign while it is listening |
+
+Allow at least 2 days, with both heating and cooling if possible. Suggestions can be wrong: compare them with what you
+know. So far this has only been tested on one system (FDYAN125AV1), on recordings and live, while cooling.
 
 ## Learn to be main
 
 *Configure → Learn to be main.* The first page explains what follows; learning starts only when you tick the box.
 
 1. **Learn** (a day or two). With your wall controller still main, the integration only *listens* to the bus.
-   The *Learning* sensor lists what it still needs: switch modes, change setpoints in heat and cool, change the
+   The learning page in *Configure* lists what it still needs: switch modes, change setpoints in heat and cool, change the
    fan, switch off and on, and run the bridge's auxiliary function off and on for a few minutes each. Learning
    survives Home Assistant restarts.
 2. **Analyse.** Builds the profile and shows what was learned, what is filled from documented defaults (things
@@ -91,4 +146,10 @@ been run.
 pip install pytest-homeassistant-custom-component
 pytest
 python tools/learn_offline.py <p1p2_logger file> --window START END --out learned.json
+python tests/check_climate_api.py     # climate entity against the installed HA release, fails on deprecations
 ```
+
+Requires Home Assistant 2026.11 or later (the climate entity uses the `native_*` temperature API, see the
+[developer docs](https://contributors.home-assistant.io/core/entities/climate/)). The climate tests in `pytest` are
+skipped until `pytest-homeassistant-custom-component` has a release for 2026.11; `check_climate_api.py` covers them
+against `homeassistant==2026.11.x` meanwhile.

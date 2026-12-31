@@ -22,4 +22,10 @@ async def async_get_config_entry_diagnostics(hass, entry) -> dict[str, Any]:
             "profile_hex": lr.profile_blob.hex() if lr.profile_blob else None,
             "error": lr.error,
         },
+        "find_sensors": {
+            "running": rt.finding.running,
+            "hours": rt.finding.hours,
+            "result": None if (r := rt.finding.result) is None else {**r, "found": [s.as_dict() for s in r["found"]]},
+            "accepted": list(rt.found.specs.values()),
+        },
     }

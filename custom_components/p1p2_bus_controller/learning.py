@@ -1,11 +1,15 @@
 """Optional "learn to be main" session: passive learning from raw bus packets, analysis, profile upload.
 
 Learning is OFF unless the user starts it from the integration's options. While it runs, nothing is sent to the
-bus by this code: it only reads the P1P2/R topic. The learner state is pickled to the config directory so a
+bus by this code: it only reads the P1P2/R topic. Instead of listening live, the learner can be fed a p1p2_logger
+recording (<config>/p1p2_bus_controller/*.log|.txt|.gz), made while the wall controller was main; the same learner
+and the same checklist, analysis and upload follow. The learner state is pickled to the config directory so a
 restart of Home Assistant does not lose what was learned (it is our own data, never loaded from elsewhere).
 """
 from __future__ import annotations
 
+import gzip
+import io
 import logging
 import os
 import pickle
@@ -19,7 +23,7 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.util import dt as dt_util
 
 from .bridge import Bridge
-from .const import LEARN_GUIDANCE, LEARN_SAVE_S, SIGNAL_LEARN
+from .const import LEARN_GUIDANCE, LEARN_SAVE_S, RECORDING_EXT, RECORDINGS_DIR, SIGNAL_LEARN
 from .learner.core import Learner
 from .learner.encoder import encode
 
@@ -27,6 +31,8 @@ _LOGGER = logging.getLogger(__name__)
 
 STATE_IDLE, STATE_LEARNING, STATE_ANALYSING, STATE_READY, STATE_UPLOADING, STATE_UPLOADED, STATE_ERROR = (
     "idle", "learning", "analysing", "ready", "uploading", "uploaded", "error")
+STATE_REPLAYING = "replaying"
+REPLAY_SIGNAL_LINES = 20000   # progress update every this many lines
 
 
 class LearningSession:
@@ -38,6 +44,8 @@ class LearningSession:
         self.learner: Learner | None = None
         self.state = STATE_IDLE
         self.started: str | None = None
+        self.source: str | None = None          # "live" or "recording <file name>"
+        self.replay_progress: float | None = None
         self.report: dict[str, Any] | None = None
         self.profile_blob: bytes | None = None
         self.profile_text: str | None = None
@@ -56,6 +64,7 @@ class LearningSession:
             return
         self.learner = data["learner"]
         self.started = data.get("started")
+        self.source = data.get("source")
         if data.get("running"):
             await self.async_start(resume=True)
 
@@ -73,7 +82,7 @@ class LearningSession:
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         tmp = self.path + ".tmp"
         with open(tmp, "wb") as f:
-            pickle.dump({"learner": self.learner, "started": self.started, "running": running}, f)
+            pickle.dump({"learner": self.learner, "started": self.started, "source": self.source, "running": running}, f)
         os.replace(tmp, self.path)
 
     async def _job(self, fn, *args):
@@ -90,11 +99,12 @@ class LearningSession:
 
     # ------------------------------------------------------------------------------------------
     async def async_start(self, resume: bool = False) -> None:
-        if self.state == STATE_LEARNING:
+        if self.state in (STATE_LEARNING, STATE_REPLAYING):
             return
         if self.learner is None or not resume:
             self.learner = Learner()
             self.started = dt_util.now().isoformat(timespec="seconds")
+            self.source = "live"
         self.report = None
         self.profile_blob = None
         self.state = STATE_LEARNING
@@ -147,6 +157,60 @@ class LearningSession:
             self._last_signal = now
             async_dispatcher_send(self.hass, SIGNAL_LEARN.format(self.entry_id))
 
+    # ---- learning from a recording ------------------------------------------------------------
+    @property
+    def recordings_dir(self) -> str:
+        return self.hass.config.path(RECORDINGS_DIR)
+
+    def list_recordings(self) -> list[str]:
+        """recording files the user put in <config>/p1p2_bus_controller (executor: touches the disk)"""
+        d = self.recordings_dir
+        if not os.path.isdir(d):
+            return []
+        return sorted(f for f in os.listdir(d)
+                      if f.lower().endswith(RECORDING_EXT) and os.path.isfile(os.path.join(d, f)))
+
+    async def async_replay(self, name: str) -> int:
+        """learn from a recording instead of the live bus: a new learner is fed every line of the file.
+        Returns the number of lines read. Nothing is sent to the bridge."""
+        if self.state in (STATE_LEARNING, STATE_REPLAYING, STATE_ANALYSING, STATE_UPLOADING):
+            raise RuntimeError(f"busy ({self.state})")
+        name = os.path.basename(name)                    # only files in the recordings folder
+        path = os.path.join(self.recordings_dir, name)
+        self.learner = Learner()
+        self.started = dt_util.now().isoformat(timespec="seconds")
+        self.source = f"recording {name}"
+        self.report = self.profile_blob = self.profile_text = self.error = None
+        self.replay_progress = 0.0
+        self.state = STATE_REPLAYING
+        self._signal(force=True)
+        try:
+            n = await self._job(self._replay_file, path)
+        except Exception as e:
+            self.state, self.error = STATE_ERROR, f"recording not read: {e}"
+            self.replay_progress = None
+            self._signal(force=True)
+            raise
+        self.state = STATE_IDLE
+        self.replay_progress = None
+        await self.async_save()
+        self._signal(force=True)
+        return n
+
+    def _replay_file(self, path: str) -> int:
+        size = max(os.path.getsize(path), 1)
+        n = 0
+        with open(path, "rb") as raw:
+            text = (io.TextIOWrapper(gzip.GzipFile(fileobj=raw), encoding="utf-8", errors="replace")
+                    if path.lower().endswith(".gz") else io.TextIOWrapper(raw, encoding="utf-8", errors="replace"))
+            for line in text:
+                self.learner.feed_line(line)
+                n += 1
+                if n % REPLAY_SIGNAL_LINES == 0:
+                    self.replay_progress = raw.tell() / size
+                    self.hass.loop.call_soon_threadsafe(self._signal, True)
+        return n
+
     # ------------------------------------------------------------------------------------------
     def readiness(self) -> dict[str, Any]:
         if self.learner is None:
@@ -154,6 +218,7 @@ class LearningSession:
         r = self.learner.readiness()
         r["todo"] = [LEARN_GUIDANCE.get(k, k) for k, ok in r["checks"].items() if not ok]
         r["requests"] = self.learner.requests
+        r["source"] = self.source
         return r
 
     async def async_analyse(self) -> dict[str, Any]:

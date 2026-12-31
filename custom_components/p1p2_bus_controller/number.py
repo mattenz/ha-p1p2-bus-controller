@@ -1,11 +1,15 @@
-"""Numbers: HA timeout (BO), fallback offset (BF), listen-before-talk (BL). Values read back from the status."""
+"""Numbers: HA timeout (BO), intake temp fallback offset (BF), startup role conflict timeout (BL: how long the bus must be
+free of another main before the bridge acts as main), read back from the status; and the cooling and heating stop margins,
+which are kept in HA and applied to the room temperature sent to the bridge (roomtemp.py)."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from homeassistant.components.number import NumberEntity, NumberEntityDescription, NumberMode
+from homeassistant.components.number import (NumberDeviceClass, NumberEntity, NumberEntityDescription,
+                                             NumberMode)
 from homeassistant.const import EntityCategory, UnitOfTemperature, UnitOfTime
 
+from .const import CONF_HEAT_MARGIN, CONF_STOP_MARGIN, MIN_STOP_MARGIN, UNIT_STOP_MARGIN
 from .entity import P1P2Entity
 
 
@@ -31,7 +35,8 @@ NUMBERS = (
 
 
 async def async_setup_entry(hass, entry, async_add_entities) -> None:
-    async_add_entities([P1P2Number(entry, d) for d in NUMBERS])
+    async_add_entities([*(P1P2Number(entry, d) for d in NUMBERS), StopMargin(entry, CONF_STOP_MARGIN),
+                        StopMargin(entry, CONF_HEAT_MARGIN)])
 
 
 class P1P2Number(P1P2Entity, NumberEntity):
@@ -50,3 +55,31 @@ class P1P2Number(P1P2Entity, NumberEntity):
         d = self.entity_description
         raw = int(round(value / d.scale))
         await self.bridge.async_command(d.command.format(raw), r"Main: role=")
+
+
+class StopMargin(P1P2Entity, NumberEntity):
+    """No entity category: a control on the device page. At the maximum the unit's own stop point applies."""
+    _attr_device_class = NumberDeviceClass.TEMPERATURE_DELTA
+    _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+    _attr_native_min_value = MIN_STOP_MARGIN
+    _attr_native_max_value = UNIT_STOP_MARGIN
+    _attr_native_step = 0.05
+    _attr_mode = NumberMode.SLIDER
+
+    def __init__(self, entry, option: str) -> None:
+        super().__init__(entry, option)
+        self.option = option
+
+    @property
+    def available(self) -> bool:
+        """only has an effect while HA sends the room temperature to a bridge that is main"""
+        return super().available and self.bridge.role == "main" and self.entry.runtime_data.room is not None
+
+    @property
+    def native_value(self) -> float:
+        return self.entry.options.get(self.option, UNIT_STOP_MARGIN)
+
+    async def async_set_native_value(self, value: float) -> None:
+        from . import set_stop_margin
+        set_stop_margin(self.hass, self.entry, self.option, round(value, 2))
+        self.async_write_ha_state()

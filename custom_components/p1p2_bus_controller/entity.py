@@ -6,13 +6,12 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import Entity
 
-from .const import DOMAIN, SIGNAL_LEARN, SIGNAL_STATUS
+from .const import DOMAIN, SIGNAL_STATUS
 
 
 class P1P2Entity(Entity):
     _attr_has_entity_name = True
     _attr_should_poll = False
-    _signal = SIGNAL_STATUS
     _needs_main_fw = True           # unavailable unless the ATmega runs the main-controller firmware
 
     def __init__(self, entry, key: str) -> None:
@@ -25,8 +24,8 @@ class P1P2Entity(Entity):
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, f"{t.device}/{t.bridge}")},
             name=f"{t.device} {t.bridge}",
-            manufacturer="P1P2MQTT (Arnold Niessen) - main-controller firmware",
-            model="P1P2MQTT bridge",
+            manufacturer=None,             # not left out: that would keep what an earlier version set
+            model="P1/P2 Bus Controller",
         )
 
     @property
@@ -42,10 +41,25 @@ class P1P2Entity(Entity):
     async def async_added_to_hass(self) -> None:
         self.async_on_remove(async_dispatcher_connect(
             self.hass, SIGNAL_STATUS.format(self.entry.entry_id), self._update))
-        if self._signal == SIGNAL_LEARN:
-            self.async_on_remove(async_dispatcher_connect(
-                self.hass, SIGNAL_LEARN.format(self.entry.entry_id), self._update))
 
     @callback
     def _update(self) -> None:
         self.async_write_ha_state()
+
+
+class FoundEntity(P1P2Entity):
+    """a reading found on the bus with "Find sensors"; works in both roles and with the stock firmware"""
+    _needs_main_fw = False
+
+    def __init__(self, entry, key: str) -> None:
+        super().__init__(entry, f"found_{key}")
+        self.key = key
+        self.found = entry.runtime_data.found
+
+    @property
+    def available(self) -> bool:
+        return self.found.value(self.key) is not None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(async_dispatcher_connect(self.hass, self.found.signal, self._update))

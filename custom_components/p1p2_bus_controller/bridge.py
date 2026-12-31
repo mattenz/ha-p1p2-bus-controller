@@ -1,6 +1,7 @@
 """MQTT link to one P1P2MQTT bridge.
 
-Passive by design: status comes only from what the bridge already publishes on <prefix>/S/... . The ATmega prints
+Passive by design: status comes only from what the bridge already publishes on <prefix>/S/... and the raw bus
+packets on <prefix>/R/... (decoded into BusState for the climate entity). The ATmega prints
 its main-mode status line after every 'B' command, so the existing room-temperature (BT) and settings (BS)
 traffic keeps it current. This module sends to the bridge only when the user changes something (a setting, the
 filter reset, a profile upload, a role switch) or presses "Refresh status"."""
@@ -9,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from datetime import timedelta
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -16,7 +18,9 @@ from typing import Any
 from homeassistant.components import mqtt
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.event import async_track_time_interval
 
+from .busstate import BusState
 from .const import CMD_TIMEOUT_S, MAIN_STATES, SIGNAL_STATUS, UPLOAD_CHUNK, UPLOAD_PAUSE_S
 
 _LOGGER = logging.getLogger(__name__)
@@ -87,10 +91,14 @@ class Bridge:
         self._raw_listeners: list[Callable[[str], None]] = []
         self._raw_unsub: Callable[[], None] | None = None
         self._cmd_lock = asyncio.Lock()
+        self.bus = BusState()
 
     # ------------------------------------------------------------------------------------------
     async def async_start(self) -> None:
         self._unsubs.append(await mqtt.async_subscribe(self.hass, self.topics.status, self._on_status, qos=0))
+        self._unsubs.append(await self.async_add_raw_listener(self._on_bus))
+        # re-evaluate freshness (packets stopping) even when nothing arrives
+        self._unsubs.append(async_track_time_interval(self.hass, self._tick, timedelta(seconds=30)))
 
     async def async_stop(self) -> None:
         for u in self._unsubs:
@@ -123,13 +131,27 @@ class Bridge:
         async_dispatcher_send(self.hass, SIGNAL_STATUS.format(self.entry_id))
 
     @callback
+    def _on_bus(self, line: str) -> None:
+        if self.bus.feed(line):
+            async_dispatcher_send(self.hass, SIGNAL_STATUS.format(self.entry_id))
+
+    @callback
+    def _tick(self, _now=None) -> None:
+        async_dispatcher_send(self.hass, SIGNAL_STATUS.format(self.entry_id))
+
+    @property
+    def role(self) -> str:
+        """'main' or 'aux'; a bridge without the main-controller firmware is always aux"""
+        return "main" if self.status.get("role") == "main" else "aux"
+
+    @callback
     def _on_raw(self, msg) -> None:
         line = msg.payload if isinstance(msg.payload, str) else msg.payload.decode(errors="replace")
         for cb in list(self._raw_listeners):
             cb(line)
 
     async def async_add_raw_listener(self, cb: Callable[[str], None]) -> Callable[[], None]:
-        """Raw bus packets (P1P2/R/...). Subscribes only while someone listens (learning)."""
+        """Raw bus packets (P1P2/R/...). Subscribed while someone listens (the bus state always does)."""
         self._raw_listeners.append(cb)
         if self._raw_unsub is None:
             self._raw_unsub = await mqtt.async_subscribe(self.hass, self.topics.raw, self._on_raw, qos=0)

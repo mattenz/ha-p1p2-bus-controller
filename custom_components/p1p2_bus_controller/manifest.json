@@ -1,6 +1,7 @@
 {
   "domain": "p1p2_bus_controller",
   "name": "P1/P2 Bus Controller",
+  "after_dependencies": ["recorder"],
   "codeowners": ["@mattenz"],
   "config_flow": true,
   "dependencies": ["mqtt"],
