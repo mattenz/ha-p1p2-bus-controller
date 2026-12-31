@@ -1,6 +1,6 @@
 # P1/P2 Bus Controller for Home Assistant
 
-A Home Assistant integration for a [P1P2MQTT](https://github.com/Arnold-n/P1P2MQTT) bridge on a **Daikin F-series**
+A Home Assistant integration for a [P1P2MQTT](https://github.com/Arnold-n/P1P2MQTT) bridge that I made for mod to the firmware that allows the bridge to act as the main controller on a **Daikin F-series**
 (VRV / Sky Air, P1/P2 bus) system. It:
 
 - manages the settings of a bridge that runs the **main-controller firmware** (a modified P1P2Monitor for the
