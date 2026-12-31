@@ -1,155 +1,154 @@
 # P1/P2 Bus Controller for Home Assistant
 
-A Home Assistant integration for a [P1P2MQTT](https://github.com/Arnold-n/P1P2MQTT) bridge that I made for mod to the firmware that allows the bridge to act as the main controller on a **Daikin F-series**
-(VRV / Sky Air, P1/P2 bus) system. It:
+This is a Home Assistant integration for Daikin F-series systems (VRV / Sky Air) that have a
+[P1P2MQTT](https://github.com/Arnold-n/P1P2MQTT) bridge connected to the P1/P2 bus and running the modified firmware I have made (will link to the PR).
 
-- manages the settings of a bridge that runs the **main-controller firmware** (a modified P1P2Monitor for the
-  bridge's ATmega, see below), and shows its status;
-- can, **if you choose to**, *learn to be main*: learn from your existing wall controller how the main controller
-  drives your unit, write that to the bridge, and guide you through making the bridge the main controller.
+My goal for this was to give my heat pump a better temperature source other than the wall controller which was in a spot that didn't get a reading representative of the whole house. The Bridge needs to be the main controller to be able to send temperature data to the heat pump so the integration can learn how your wall controller does that job from your current wall controller and then have the bridge take over as main.
 
-It works alongside the bridge's own MQTT discovery entities; it does not replace them.
+The integration also adds some useful sensors as described further down, and also sets up a climate entity for your heat pump, including a status of if it's actively working or idle.
+
+So far it's only been tested on my own system, which is an FDYAN125AV1 indoor unit and RZA125CV1 outdoor unit with a Madoka
+BRC1H62W wall controller. It should be able to learn other F-series systems but as I only have the one heatpump, I haven't been able to test that myself.
+
+## Setting it up
+
+### What you need
+
+- Home Assistant 2026.11 or later with [HACS](https://hacs.xyz)
+- The MQTT integration already set up in Home Assistant
+- A P1P2MQTT bridge that's connected to the bus and sending to the same MQTT broker
+
+The standard P1P2MQTT firmware is fine to start with. You only need the main controller firmware if you want the bridge to
+be main (see [Bridge firmware](#bridge-firmware)).
+
+### Install it
+
+1. In HACS, open the ⋮ menu and choose **Custom repositories**.
+2. Paste in `https://github.com/mattenz/ha-p1p2-bus-controller`, choose **Integration** as the type and add it.
+3. Search for **P1/P2 Bus Controller** in HACS and download it.
+4. Restart Home Assistant.
+5. Go to **Settings → Devices & services**. Your bridge should show up as discovered, so just add it. If it doesn't, choose
+   **Add integration**, search for **P1/P2 Bus Controller** and enter the MQTT prefix, device name and bridge name yourself.
+   They're the parts of the bridge's status topic, which looks like `P1P2/S/P1P2MQTT/bridge0`.
+
+You'll now have a climate entity that follows what the heat pump is doing. To control the heat pump from it while the wall
+controller is still main, the bridge's auxiliary controller function needs to be on (the `L1` command).
+
+### Find your sensors (optional)
+
+1. Open the integration's **Configure** menu and choose **Find sensors**.
+2. Pick an outdoor temperature sensor and a power sensor to compare with if you have them, then submit.
+3. Leave it for about 2 days. It only listens, and it carries on after a restart.
+4. Go back to **Configure**, choose **Find sensors: progress and suggestions** and then **Show suggestions**.
+5. Tick the ones you want to add.
+
+### Make the bridge the main controller (optional)
+
+This lets you switch the bridge to be the main controller so you can send a temperature sensor from HA to the heatpump. Make sure you've read
+[Learning to be main](#learning-to-be-main) first, as it changes how your system is controlled.
+
+1. In **Configure**, choose **Learn to be main**. Leave your wall controller as main and let it listen for a day or two.
+   **Learning: progress / stop** shows what it still needs you to do.
+2. Choose **Analyse what has been learned**. If something is missing it'll tell you what.
+3. Put the main controller firmware on the bridge if you haven't already.
+4. Choose **Upload the learned profile to the bridge**. This doesn't change who's in charge yet.
+5. Choose **Make the bridge the main controller** and follow the steps for turning your wall controller into a sub. This
+   normally means switching the heat pump off and on at the isolator.
+6. On the device page, set **Room temperature sensor** to the sensor you want the heat pump to use.
+
+## The climate entity
+
+Includes the modes "off, heat, cool, dry and fan only", a setpoint from 16 to 32 °C and three fan speeds plus auto. It works whether the
+bridge is main or auxiliary.
+
+The current temperature is the one the heat pump is regulating on. It shows heating, cooling or drying while the unit is
+being asked to run and idle the rest of the time. I'm still waiting on winter so I can find which sensor is the defrost sensor to add that too.
+
+## Room temperature
+
+**Room temperature sensor** lists every °C temperature sensor you have. This sensor only applies while the bridge is main and will be sent
+to the heat pump whenever it changes (at most every 7 seconds) and at least every 5 minutes.
+
+If the sensor is unavailable, or reads below 5 °C or above 35 °C, the bridge goes back to the heat pump's own intake sensor.
+It does the same if it doesn't hear from Home Assistant for a while, which you can set with **HA temperature timeout**.
+
+**Cooling stop margin** and **Heating stop margin** set how far past the setpoint it goes before stopping. My unit always
+goes 0.5 °C past, so the integration gets around that by sending a slightly adjusted
+temperature once the room is past the setpoint. You can set them from 0.2 to 0.5 °C, where 0.5 leaves it as normal. The
+climate entity still shows the real temperature. I've been running cooling at 0.3 but I haven't tried the heating one yet given that it's currently summer.
+
+Both margins need the bridge to be main and a room temperature sensor to be chosen.
+
+## Finding sensors
+
+Every model puts its readings in different places on the bus. The "Find sensors" function works out where yours are by watching how the
+values behave, and shows you why it picked each one.
+
+| Sensor | How it's recognised |
+|---|---|
+| Compressor frequency | 0 when idle and varies while running |
+| Outdoor temperature | follows the outdoor sensor you chose |
+| Outdoor / indoor coil temperature | one warms and the other cools after a start, and they swap between heating and cooling |
+| Discharge temperature | warms up in both modes and gets the hottest |
+| Energy used | only counts up, and faster while running. The power sensor you chose is used to work out its unit |
+| Hours since power-up | goes up by one every hour |
+| Filter needs cleaning | clears when you reset the filter sign while it's listening |
+
+It can get these wrong, so compare them with what you know before relying on them. It'll do a better job if it hears both
+heating and cooling.
+
+## Learning to be main
+
+**Learn.** While your wall controller is still main, the integration listens to how it talks to your unit. You'll be asked to do a few things on the wall controller, like changing the mode, setpoint and fan and
+switching it off and on, and to turn the bridge's auxiliary function off and on for a few minutes each. If you already have
+a `p1p2_logger` recording from when the wall controller was main, it can learn from that instead.
+
+**Analyse.** This builds a profile from what it learned. Some things never show up in normal running, like a cold start, so
+those are filled in from documented defaults.
+
+**Upload.** The profile is written to the bridge, read back and checked. The bridge has to be auxiliary at this point.
+
+**Switch.** The bridge is set to main and the wall controller has to become a sub. After you do this, power off the heat pump at its breaker and power it on. The current wall controller should display a "U5" error after a moment, allowing you to hold down a button on the controller to switch it to sub. On mine (a BRC1H62W controller), the button to hold is "-" until it indicates its controller "2".
+
+If you want to switch back to the controller being the main there is a  **Make the bridge auxiliary again** option. You might need to do this if the unit is being serviced and the service person wants to check the field settings.
+
+The profile format is written up in [docs/profile-format.md](docs/profile-format.md).
 
 ## What it sends to the bridge
 
-Status comes from what the bridge already publishes: the main-mode status line on `P1P2/S/...` (printed after
-every `B…` command) and the raw bus packets on `P1P2/R/...` (the bridge's raw output, on by default). Until the
-first status line arrives the main-mode entities are unavailable; *Refresh status* asks for one.
-
-The integration sends a command only when you use the climate entity, change a setting, press a button, go
-through the profile upload or role-switch steps, or choose a room temperature sensor (see below).
-
-## Climate entity
-
-One climate entity for the indoor unit: off / heat / cool / dry / fan only, setpoint 16–32 °C, fan auto / low /
-medium / high. It works in both bridge roles and picks the method from the role the bridge reports:
-
-- **Bridge is main:** settings are sent with `BS` and confirmed by the bridge's status line.
-- **Bridge is auxiliary:** the stock P1P2MQTT auxiliary writes (`F38…`), the same as the bridge's own climate
-  entities use; the wall controller (main) takes them over. This needs the bridge's auxiliary function on (`L1`).
-
-Its state is read from the bus, so it also shows changes made on the wall controller. The current temperature is
-the one the unit regulates on (what the main controller sends it). *hvac_action* shows heating / cooling / drying
-while the unit is asked to run (thermo-on), idle otherwise. The **Active** binary sensor shows the same, with the
-compressor state and the raw unit status code as attributes.
-
-Unit status bits used (`400010` byte 14, checked against the compressor speed in recordings): `0x20` thermo-on,
-`0x02` compressor running, `0x80` indoor fan stopped. Defrost has not been recorded yet, so there is no defrost
-sensor.
-
-**Room temperature sensor** (dropdown on the device page, lists every °C temperature sensor by name; *None* = not
-sent): while the bridge is main, the integration sends this sensor to the bridge (`BT…`) on every change (at most every 7 s) and every 5 minutes; unavailable or
-outside 5–35 °C sends `BTX`. Nothing is sent while the bridge is auxiliary. Turn off any automation that already
-sends `BT`.
-
-**Cooling stop margin** and **Heating stop margin** (0.2–0.5 °C, default 0.5): how far past the setpoint cooling or
-heating stops. The unit itself stops 0.5 °C below (cooling) or above (heating), measured on FDYAN125AV1, and has no
-setting for less. With a smaller margin, the integration sends a room that is past the setpoint as up to 0.3 °C colder
-(cooling) or warmer (heating) than it is, so the unit stops sooner. Each applies only in its own mode, and cooling and
-heating start at the same points as before. The climate entity keeps showing the real temperature; *Temperature sent to
-unit* shows the adjusted one. They need the bridge as main and a room temperature sensor.
-
-## Why make the bridge the main controller?
-
-Only the **main** controller tells the indoor unit which room temperature to regulate on. With a wall controller
-as main, the unit regulates on the wall controller's own sensor. With the bridge as main, Home Assistant can send
-its temperature sensors (for example the average of selected rooms) and the unit regulates on those; if Home
-Assistant goes quiet, the bridge falls back to the unit's intake sensor after a timeout.
-
-If you only want to monitor and change mode / setpoint / fan, you don't need this: the bridge as an auxiliary
-controller already does that. Learning is off unless you start it.
-
-## Install
-
-HACS → Integrations → ⋮ → Custom repositories → add this repository (category *Integration*) → install
-*P1/P2 Bus Controller* → restart Home Assistant. The MQTT integration must already be set up. Bridges are discovered
-from their `P1P2/S/<device>/<bridge>` topic, or add one under *Settings → Devices & services → Add integration*.
+Most of what it does is listening. It only sends something when you use the climate entity, change a setting, press a button,
+upload a profile, switch roles or have a room temperature sensor chosen.
 
 ## Entities
 
-| Entity | What |
+| Entity | What it's for |
 |---|---|
-| Climate (named after the device) | see above |
+| Climate | see above |
 | Active | on while the unit is heating, cooling or drying |
-| Room temperature sensor (configuration) | the HA sensor sent to the bridge as the room temperature, or None |
-| Cooling stop margin, Heating stop margin | how far past the setpoint cooling or heating stops, see above |
-| Intake temperature | the unit's own intake sensor |
-| Temperature source, Sub controller present (diagnostic) | what the unit regulates on; whether the wall controller is connected as sub |
-| Role mode (diagnostic) | Main, or Sub when the bridge is not the main controller |
-| HA temperature age, Bus error allowance (diagnostic) | seconds since the last temperature from HA; garbled or lost messages left before the bridge stops acting as main (10 = none lately) |
-| Main state, Role after power cycle, Temperature sent to unit, Changes made on the sub (diagnostic, disabled by default) | status of the main-controller mode |
-| Error counters (diagnostic, disabled by default) | unanswered requests, missing echoes, foreign main packets, … |
-| HA temperature timeout (`BO`) | without a temperature from HA for this long, the bridge uses the intake sensor |
-| Intake temp fallback offset (`BF`) | added to the intake temperature while it is used that way |
-| Startup role conflict timeout (`BL`) | how long the bridge listens for another main at start-up before acting as main |
-| Reset filter sign (`BX`), Refresh status, Restart ATmega, Restart ESP | |
+| Room temperature sensor | the Home Assistant sensor to send to the heat pump, or None |
+| Cooling / Heating stop margin | how far past the setpoint it goes before stopping |
+| Intake temperature | the heat pump's own intake sensor |
+| HA temperature timeout | how long without a temperature from Home Assistant before it uses the intake sensor |
+| Intake temp fallback offset | added to the intake temperature while it's being used that way |
+| Startup role conflict timeout | how long the bridge listens for another main at start-up before it acts as main |
+| Reset filter sign, Refresh status, Restart ATmega, Restart ESP | buttons |
+| Role mode | Main, or Sub if the bridge isn't the main controller |
+| Temperature source | whether the heat pump is using Home Assistant or its intake sensor |
+| Sub controller present | whether a wall controller is detected as a sub |
+| HA temperature age | seconds since the last temperature from Home Assistant |
+| Bus error allowance | how many more garbled or lost messages it'll take before the bridge stops acting as main. 10 means there haven't been any lately |
 
-A sub wall controller is always kept in step: when it connects it gets the current settings and the unit's model
-names, and changes made in Home Assistant are flagged so it shows them (the bridge's `BG` setting, left at its
-default of all on; the integration has no switches for it).
+These ones are disabled by default: Main state, Role after power cycle, Temperature sent to unit, Changes made on the sub and
+the error counters.
 
-Role changes, profile upload and learning are only in the integration's **Configure** menu, each behind its own
-confirmation.
+The settings and status entities that are about being main are unavailable until the bridge sends its first main controller
+status. If you have the main controller firmware and they stay that way, press **Refresh status**.
 
-## Find sensors
-Heat pump models put their readings in different places on the bus. *Configure → Find sensors* listens for a few days
-(it sends nothing), works out where yours are, and suggests sensors with the evidence for each. You tick the ones to add.
-
-| Sensor | How it is recognised |
-|---|---|
-| Compressor frequency | 0 when idle, varies while running, often also sent as a coarse step |
-| Outdoor temperature | follows an outdoor temperature sensor you choose |
-| Outdoor / indoor coil temperature | one warms and the other cools after a start; they swap between heating and cooling |
-| Discharge temperature | warms in both modes and is the hottest |
-| Energy used | only counts up, faster while running; its unit comes from a power sensor you choose |
-| Hours since power-up | goes up by one every hour |
-| Filter needs cleaning | clears when you reset the filter sign while it is listening |
-
-Allow at least 2 days, with both heating and cooling if possible. Suggestions can be wrong: compare them with what you
-know. So far this has only been tested on one system (FDYAN125AV1), on recordings and live, while cooling.
-
-## Learn to be main
-
-*Configure → Learn to be main.* The first page explains what follows; learning starts only when you tick the box.
-
-1. **Learn** (a day or two). With your wall controller still main, the integration only *listens* to the bus.
-   The learning page in *Configure* lists what it still needs: switch modes, change setpoints in heat and cool, change the
-   fan, switch off and on, and run the bridge's auxiliary function off and on for a few minutes each. Learning
-   survives Home Assistant restarts.
-2. **Analyse.** Builds the profile and shows what was learned, what is filled from documented defaults (things
-   that never show up in normal running, such as the cold-start sequence) and anything still missing.
-3. **Upload.** Writes the profile to the bridge's ATmega in small chunks, reads it back and has the bridge check
-   its CRC. The bridge must be auxiliary at that point. The role does not change.
-4. **Switch to main.** Sets the role for the next power-up. The wall controller then has to become a **sub**
-   controller. The only proven way today is to pair it with a second controller first (steps shown in the
-   menu). A way for the bridge to do this itself is reserved in the profile format and will be added once it
-   has been learned from a bus capture with two controllers and the bridge.
-
-The profile format is documented in [docs/profile-format.md](docs/profile-format.md).
+It works alongside the entities the bridge creates itself and doesn't replace them.
 
 ## Bridge firmware
 
-The ATmega must run P1P2Monitor built with `-D F_MAIN` (main-controller mode driven by the profile). Without a
-valid profile that firmware refuses the main role and behaves as the stock auxiliary/monitor firmware. Its
-source is a modification of Arnold Niessen's P1P2MQTT (CC BY-NC-ND 4.0 with exceptions) and is published only as
-a fork of that project under the same licence (github.com/mattenz/P1P2MQTT, to be published); this repository
-contains only the Home Assistant side (MIT). The profile format ([docs/profile-format.md](docs/profile-format.md))
-is shared by both.
+To be main, the bridge's ATmega needs P1P2Monitor built with the main controller mode (`-D F_MAIN`). Without a valid
+profile, that firmware refuses to be main and behaves like the standard version.
 
-Tested on: FDYAN125AV1 + RZA125CV1 with a Madoka BRC1H62W. Other F-series systems use different packet sets
-(see the upstream protocol documents); the learner makes no assumption about which, but only this system has
-been run.
-
-## Development
-
-```
-pip install pytest-homeassistant-custom-component
-pytest
-python tools/learn_offline.py <p1p2_logger file> --window START END --out learned.json
-python tests/check_climate_api.py     # climate entity against the installed HA release, fails on deprecations
-```
-
-Requires Home Assistant 2026.11 or later (the climate entity uses the `native_*` temperature API, see the
-[developer docs](https://contributors.home-assistant.io/core/entities/climate/)). The climate tests in `pytest` are
-skipped until `pytest-homeassistant-custom-component` has a release for 2026.11; `check_climate_api.py` covers them
-against `homeassistant==2026.11.x` meanwhile.
+A big thanks to Arnold for P1P2MQTT, as none of this would be possible without it.
